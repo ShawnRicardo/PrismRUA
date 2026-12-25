@@ -1,0 +1,49 @@
+# Shared configuration for the two-node L20 recipe. Source with an absolute run directory.
+set -eo pipefail
+umask 077
+FORMAL16_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+cd "$FORMAL16_DIR/../.."
+source env.sh
+set -u
+
+if [[ ${1:-} != /* ]]; then
+    echo "Expected an absolute run directory under WORK_DIR/runs" >&2
+    return 2
+fi
+export RUA9B_RUN_DIR
+RUA9B_RUN_DIR=$(realpath -m "$1")
+case "$RUA9B_RUN_DIR" in
+    "$(realpath "$WORK_DIR/runs")/"*) ;;
+    *) echo "Run directory must be below WORK_DIR/runs: $RUA9B_RUN_DIR" >&2; return 2 ;;
+esac
+
+export VERL_ENV=${RUA9B_VERL_ENV:-$VERL_ENV}
+export PATH="$VERL_ENV/bin:$PATH" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+export OMP_NUM_THREADS=1 NCCL_SOCKET_IFNAME=${NCCL_SOCKET_IFNAME:-eth0} GLOO_SOCKET_IFNAME=${GLOO_SOCKET_IFNAME:-eth0}
+export RAY_USAGE_STATS_ENABLED=0
+export FORMAL16_HEAD_IP=${FORMAL16_HEAD_IP:-} FORMAL16_WORKER_IP=${FORMAL16_WORKER_IP:-}
+export FORMAL16_RAY_PORT=${FORMAL16_RAY_PORT:-23916} FORMAL16_SAM3_PORT=${FORMAL16_SAM3_PORT:-28416}
+export FORMAL16_CPUS_PER_NODE=${FORMAL16_CPUS_PER_NODE:-96}
+export FORMAL16_OBJECT_STORE_BYTES=${FORMAL16_OBJECT_STORE_BYTES:-8589934592}
+export RAY_ADDRESS="${FORMAL16_HEAD_IP:-192.0.2.1}:$FORMAL16_RAY_PORT"
+export CLUSTER_TMP="/tmp/rua16p-$(printf '%s' "$RUA9B_RUN_DIR" | sha256sum | cut -c1-10)"
+export LOCAL_DIR="$CLUSTER_TMP/local"
+export RUA9B_SAM3_URL="http://127.0.0.1:$FORMAL16_SAM3_PORT"
+export RAY_AUTH_MODE=token RAY_AUTH_TOKEN_PATH="$RUA9B_RUN_DIR/.ray-token"
+
+export GPU=l20 RUA9B_GPU_COUNT=8 RUA9B_SPLIT=libero_all RUA_HARNESS_SERVER_N=64
+export SESSIONS_PER_REPLICA=${SESSIONS_PER_REPLICA:-4}
+export ROLLOUT_GPU_MEMORY_UTILIZATION=${ROLLOUT_GPU_MEMORY_UTILIZATION:-0.60}
+export INITIAL_STATE_SAMPLING=${INITIAL_STATE_SAMPLING:-true}
+export MAX_PROMPT=${MAX_PROMPT:-12288} MAX_RESPONSE=${MAX_RESPONSE:-20480}
+export ACTOR_DYNAMIC_BSZ=${ACTOR_DYNAMIC_BSZ:-true}
+export BATCH=${BATCH:-128} N=${N:-8} FSDP=${FSDP:-8} SP=${SP:-4} TP=${TP:-1}
+export STEPS=${STEPS:-30} SAVE_FREQ=${SAVE_FREQ:-5}
+export PRISM_ESTIMATOR=${PRISM_ESTIMATOR:-prism} PRISM_PROFILE=${PRISM_PROFILE:-core}
+export LIBERO_MESA_DIR=${RUA9B_MESA_DIR:-$WORK_DIR/envs/mesa-a800-egl}
+export LIBERO_CONFIG_PATH="$WORK_DIR/datasets/libero-pro/config"
+export RUA_HARNESS_PYTHON="$WORK_DIR/envs/9b-runtime/harness/bin/python"
+export RUA_HARNESS_LIBERO_PYTHON="$WORK_DIR/envs/9b-runtime/bench-libero/bin/python"
+export RUA_HARNESS_LIBERO_ENV="$WORK_DIR/envs/9b-runtime/libero-env.sh"
+export SAM3_PYTHON="$WORK_DIR/envs/9b-runtime/sam3/bin/python"
+export CUDA_DEVICE_ORDER=PCI_BUS_ID
