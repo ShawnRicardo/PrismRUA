@@ -15,14 +15,17 @@ from test_golden_prism import trajectory, turn
 from verl.utils.tensordict_utils import assign_non_tensor_stack, list_of_dict_to_tensordict
 
 
-def seed_group(uid, step, has_success):
+def seed_group(uid, step, has_success, *, all_success=False, first_code_error=False):
     keys = [f"{uid}_{i}_0" for i in range(2)]
     fields, tags = [], []
     for i in range(2):
-        success = has_success and i == 0
-        mask = torch.tensor([1, 0, 1] if success else [1])
-        turns = [turn(0)]
-        if success:
+        success = all_success or (has_success and i == 0)
+        mask = torch.tensor([1, 0, 1] if (success and i == 0) else [1])
+        first_turn = turn(0, truth=(True, True)) if (all_success and i == 1) else turn(0)
+        if first_code_error and i == 0 and not success:
+            first_turn |= {"steps": 0, "code_error": True}
+        turns = [first_turn]
+        if success and i == 0:
             turns.append(turn(1, truth=(True, True)))
         fields.append({
             "uid": uid, "response_mask": mask, "loss_mask": mask.clone(),
@@ -112,6 +115,17 @@ class PrismReplayTest(unittest.TestCase):
         self.assertLess(post["advantages"].unbind()[truncated].item(),0)
         for field in ("loss_mask", "response_mask"):
             self.assertEqual(torch.count_nonzero(post[field].unbind()[truncated]).item(), 1)
+        tq.kv_clear(keys=["two", *second.keys], partition_id="train")
+
+        # All-success groups (2/2, differing turn lengths) are evicted while refreshing FIFO anchors,
+        # and an all-zero Stage-0 failure group with a code_error still triggers FIFO anchor replay.
+        seed_group("a_solved", 3, True, all_success=True)
+        seed_group("b_errzero", 3, False, first_code_error=True)
+        third, third_metrics = buffer.sample(global_steps=3, partition_id="train", batch_size=1)
+        self.assertTrue(all(key.startswith("b_errzero_") for key in third.keys))
+        self.assertTrue(fifo[-1][0].startswith("a_solved_"))
+        self.assertEqual(third_metrics["training/prism/fifo_replacements"], 1)
+        tq.kv_clear(keys=["b_errzero", *third.keys], partition_id="train")
 
 
 if __name__ == "__main__":

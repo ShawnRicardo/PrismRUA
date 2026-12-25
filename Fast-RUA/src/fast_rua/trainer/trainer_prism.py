@@ -6,27 +6,10 @@ import torch
 import transfer_queue as tq
 from tensordict import TensorDict
 
-from fast_rua.trainer.advantages_prism import PrismOptions, fill_token_advantages, group_advantages
+from fast_rua.trainer.advantages_prism import PrismOptions, center_positive, fill_token_advantages, group_advantages
 from fast_rua.trainer.replay_buffer_prism import PearReplayBufferPrism, extra_dict
 from fast_rua.trainer.trainer import PearSerialTrainer, PearTrainer
 from verl.trainer.ppo.core_algos import get_adv_estimator_fn, register_adv_est
-
-
-def center_positive(advantages, masks, indices, directions):
-    # Weight by policy tokens, not by trajectory length averages.
-    eligible = []
-    for i, routing in zip(indices, directions, strict=True):
-        valid = (masks[i] == 1)
-        for route, spans, _ in routing:
-            if route == "code_error":
-                for lo, hi in spans:
-                    valid[lo:hi] = False
-        eligible.append((advantages[i], valid))
-    count = sum(valid.sum() for _, valid in eligible)
-    total = sum((adv * valid).sum(dtype=torch.float64) for adv, valid in eligible)
-    shift = (total / count.clamp_min(1)).clamp_min(0)
-    for adv, valid in eligible:
-        adv.sub_(valid * shift.to(adv.dtype))
 
 
 @register_adv_est("prism")

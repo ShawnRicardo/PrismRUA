@@ -60,11 +60,6 @@ class PearReplayBufferPrism(PearReplayBuffer):
         if len(group) != self.rollout_n or any(extra["episode"]["env"] != env for extra in extras):
             raise ValueError(f"PRISM expected {self.rollout_n} siblings from one initial state: {uid}")
         directions, stage_signal, quality_signal = group_advantages(group, self.prism_options)
-        error_signatures = {
-            tuple((i, row.get("err_line")) for i, row in enumerate(episode["turns"]) if row["code_error"])
-            for episode in group
-        }
-        error_signal = self.prism_options.enable_request_routing and len(error_signatures) > 1
         successes = [i for i, row in enumerate(group) if row["success"] and not row.get("truncated")]
         self.prism_metrics["groups"] += 1
         if not successes:
@@ -73,7 +68,10 @@ class PearReplayBufferPrism(PearReplayBuffer):
                 stage_options = replace(self.prism_options, enable_quality_margin=False, enable_request_routing=False)
                 stage_only, _, _ = group_advantages(group, stage_options)
                 self.prism_metrics["all_zero_stage_activated"] += has_training_signal(stage_only)
-        if (stage_signal or quality_signal or error_signal) and has_training_signal(directions):
+        if len(successes) == self.rollout_n:
+            # Evict solved all-success groups so every batch slot carries unsolved task contrast.
+            self.prism_decisions[uid] = 1.0
+        elif (stage_signal or (bool(successes) and quality_signal)) and has_training_signal(directions):
             self.prism_decisions[uid] = None
         elif not successes and self.prism_options.enable_fifo_replay and identity in self.anchor_keys:
             # Reserve a row now, before subsequent groups can overwrite a FIFO slot.

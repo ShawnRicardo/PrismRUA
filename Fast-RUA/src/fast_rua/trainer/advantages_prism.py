@@ -1,5 +1,6 @@
 """PRISM's deterministic episode, stage, request and token credit assignment."""
 
+import math
 import re
 from collections import defaultdict
 from dataclasses import dataclass
@@ -29,8 +30,11 @@ def coarse_ro_sig(query):
     for tool, args in query:
         tool = str(tool).strip().casefold()
         raw = str(args).strip().casefold()
-        quoted = re.findall(r"""['"]([^'"]+)['"]""", raw)
-        target = next((s for s in quoted if any(c.isalpha() for c in s)), "")
+        quoted = [s for s in re.findall(r"""['"]([^'"]+)['"]""", raw) if any(c.isalpha() for c in s)]
+        if tool == "find" and len(quoted) >= 2:
+            target = f"{quoted[0]} {quoted[1]}"
+        else:
+            target = quoted[0] if quoted else ""
         if not target and raw and raw[0].isalpha() and "=" not in raw.split(",")[0]:
             target = raw.split(",")[0]
         pairs.add((tool, " ".join(target.split())))
@@ -125,10 +129,14 @@ def stage_advantages(stages, enable):
         return scores
     for k in range(count):
         entrants = [i for i, passed in enumerate(pass_flags) if k == 0 or passed[k - 1]]
-        if len(entrants) >= 2:
-            mean = sum(pass_flags[i][k] for i in entrants) / len(entrants)
-            for i in entrants:
-                scores[i][k] = float(pass_flags[i][k]) - mean
+        n = len(entrants)
+        if n >= 2:
+            vals = [float(pass_flags[i][k]) for i in entrants]
+            mean = sum(vals) / n
+            if 0.0 < mean < 1.0:
+                std = math.sqrt(sum((v - mean) ** 2 for v in vals) / (n - 1))
+                for i, v in zip(entrants, vals, strict=True):
+                    scores[i][k] = (v - mean) / (std + 1e-6)
     return scores
 
 
@@ -147,6 +155,7 @@ def group_advantages(group, options):
         routings = []
         seen = defaultdict(set)
         counts = defaultdict(int)
+        total_ro = 0
         for turn, stage in zip(row["turns"], assignments, strict=True):
             stage_score = scores[stage]
             value = stage_score
@@ -163,21 +172,23 @@ def group_advantages(group, options):
                         # Older queued/replayed trajectories carry only a suffix start.
                         spans = ((turn.get("error_start", turn["start"]), end),)
                     value = -0.15
-                elif turn["steps"] == 0:
+                elif turn["steps"] == 0 and not turn.get("called_finish", False):
                     route = "read_only"
                     counts[stage] += 1
+                    total_ro += 1
                     query = query or []
                     sig = coarse_ro_sig(query)
-                    excess = counts[stage] > 2 or len(query) > 6 or (bool(sig) and sig in seen[stage])
-                    seen[stage].add(sig)
+                    repeated = any(pair in seen[stage] for pair in sig)
+                    seen[stage].update(sig)
+                    excess = counts[stage] > 1 or total_ro > 3 or len(query) > 4 or repeated
                     if excess:
-                        value = min(0.0, stage_score)
-                    elif stage_score < 0:
-                        value = 0.25 * stage_score
+                        value = (stage_score if stage_score < 0 else -0.05) + 0.20 * min(0.0, ep)
+                    else:
+                        value = 0.0
                 elif turn["steps"] > 0 and turn["physical_anomaly"]:
                     route = "physical_anomaly"
-                    value = 1.2 * stage_score if stage_score < 0 else -0.05
-            if route != "code_error":
+                    value = (1.2 * stage_score if stage_score < 0 else -0.05) + 0.20 * min(0.0, ep)
+            if route == "normal":
                 value += 0.20 * ep
             routings.append((route, spans, value))
         directions.append(routings)
@@ -209,3 +220,22 @@ def fill_token_advantages(output, mask, turns, directions):
         last_end = end
     if not covered.equal(mask):
         raise ValueError("PRISM assistant spans do not exactly cover response_mask")
+
+
+def center_positive(advantages, masks, indices, directions):
+    """Clamp group-level positive active-token sum while keeping code_error and neutral read_only spans invariant."""
+    import torch
+
+    eligible = []
+    for i, routing in zip(indices, directions, strict=True):
+        valid = (masks[i] == 1)
+        for route, spans, value in routing:
+            if route == "code_error" or (route == "read_only" and value == 0.0):
+                for lo, hi in spans:
+                    valid[lo:hi] = False
+        eligible.append((advantages[i], valid))
+    count = sum(valid.sum() for _, valid in eligible)
+    total = sum((adv * valid).sum(dtype=torch.float64) for adv, valid in eligible)
+    shift = (total / count.clamp_min(1)).clamp_min(0)
+    for adv, valid in eligible:
+        adv.sub_(valid * shift.to(adv.dtype))
